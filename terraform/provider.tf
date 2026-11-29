@@ -4,7 +4,7 @@ terraform {
   required_providers {
     proxmox = {
       source  = "bpg/proxmox"
-      version = "~> 0.68.0" # or latest 0.x release
+      version = "~> 0.72.0" # or latest 0.x release
     }
     local = {
       source  = "hashicorp/local"

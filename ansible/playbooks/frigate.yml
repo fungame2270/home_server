@@ -1,0 +1,59 @@
+---
+- name: Deploy Frigate with containerd and Intel iGPU
+  hosts: frigate
+  become: true
+  vars:
+    nerdctl_version: "2.4.2"
+
+  tasks:
+    - name: Update apt cache and install prerequisites
+      ansible.builtin.apt:
+        update_cache: true
+        name:
+          - curl
+          - ca-certificates
+          - iptables
+          - uidmap
+          - xz-utils
+        state: present
+
+    - name: Download and extract nerdctl-full bundle
+      ansible.builtin.unarchive:
+        src: "https://github.com/containerd/nerdctl/releases/download/v{{ nerdctl_version }}/nerdctl-full-{{ nerdctl_version }}-linux-amd64.tar.gz"
+        dest: /usr/local
+        remote_src: true
+        creates: /usr/local/bin/nerdctl
+
+    - name: Enable and start containerd service
+      ansible.builtin.systemd:
+        name: containerd
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Create Frigate directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /opt/frigate/config
+        - /media/frigate
+
+    - name: Copy initial Frigate config.yml
+      ansible.builtin.copy:
+        src: ../config/frigate/config.yml
+        dest: /opt/frigate/config/config.yml
+        mode: "0644"
+        force: false # Keeps changes you make later in the Frigate Web UI
+
+    - name: Copy frigate.compose.yml
+      ansible.builtin.copy:
+        src: ../config/frigate/frigate.compose.yml
+        dest: /opt/frigate/frigate.compose.yml
+        mode: "0644"
+
+    - name: Start Frigate via nerdctl compose
+      ansible.builtin.command:
+        cmd: nerdctl compose -f frigate.compose.yml up -d
+        chdir: /opt/frigate
