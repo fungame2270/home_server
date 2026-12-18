@@ -1,0 +1,105 @@
+---
+- name: Configure Ollama LXC with NVIDIA GPU support
+  hosts: ollama
+  become: true
+
+  vars:
+    nvidia_driver_version: "580.196.11"
+    ollama_host: "0.0.0.0:11434"
+    ollama_keep_alive: "-1"
+    ollama_models:
+      - "qwen3:4b-instruct"
+
+  tasks:
+    - name: Update apt cache and install prerequisites
+      ansible.builtin.apt:
+        name:
+          - curl
+          - zstd
+          - ca-certificates
+        update_cache: true
+        state: present
+
+    - name: Check if nvidia-smi is already installed
+      ansible.builtin.command: which nvidia-smi
+      register: nvidia_smi_check
+      failed_when: false
+      changed_when: false
+
+    - name: Download NVIDIA userspace driver installer
+      ansible.builtin.get_url:
+        url: "https://us.download.nvidia.com/XFree86/Linux-x86_64/{{ nvidia_driver_version }}/NVIDIA-Linux-x86_64-{{ nvidia_driver_version }}.run"
+        dest: "/tmp/NVIDIA-Linux-x86_64-{{ nvidia_driver_version }}.run"
+        mode: "0755"
+      when: nvidia_smi_check.rc != 0
+
+    - name: Install NVIDIA userspace driver (no kernel module)
+      ansible.builtin.command: >
+        /tmp/NVIDIA-Linux-x86_64-{{ nvidia_driver_version }}.run
+        --no-kernel-module
+        --silent
+      when: nvidia_smi_check.rc != 0
+
+    - name: Verify GPU is visible inside LXC
+      ansible.builtin.command: nvidia-smi
+      register: nvidia_smi_out
+      changed_when: false
+
+    - name: Install Ollama
+      ansible.builtin.shell: curl -fsSL https://ollama.com/install.sh | sh
+      args:
+        creates: /usr/local/bin/ollama
+
+    - name: Create Ollama systemd override directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/ollama.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Configure Ollama to listen on LAN
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ollama.service.d/override.conf
+        mode: "0644"
+        content: |
+          [Service]
+          Environment="OLLAMA_HOST={{ ollama_host }}"
+      notify: Reload and restart Ollama
+
+    - name: Ensure Ollama service is enabled and running
+      ansible.builtin.systemd:
+        name: ollama
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Wait for Ollama API to be ready
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:11434/api/tags"
+        status_code: 200
+      register: ollama_ready
+      until: ollama_ready.status == 200
+      retries: 10
+      delay: 3
+
+    - name: Configure Ollama to listen on LAN and keep models loaded
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ollama.service.d/override.conf
+        mode: "0644"
+        content: |
+          [Service]
+          Environment="OLLAMA_HOST={{ ollama_host }}"
+          Environment="OLLAMA_KEEP_ALIVE={{ ollama_keep_alive }}"
+      notify: Reload and restart Ollama
+
+    - name: Pull configured Ollama models
+      ansible.builtin.command: "ollama pull {{ item }}"
+      loop: "{{ ollama_models }}"
+      register: pull_result
+      changed_when: "'pulling' in pull_result.stderr or 'downloading' in pull_result.stderr"
+
+  handlers:
+    - name: Reload and restart Ollama
+      ansible.builtin.systemd:
+        name: ollama
+        daemon_reload: true
+        state: restarted

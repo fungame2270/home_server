@@ -7,4 +7,10 @@
 
 - name: Deploy Dashy
   import_playbook: playbooks/dashy.yml
+
+- name: Deply frigate
+  import_playbook: playbooks/frigate.yml
+
+- name: Deploy ollama
+  import_playbook: playbooks/ollama.yml
     
