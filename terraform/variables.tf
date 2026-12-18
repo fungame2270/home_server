@@ -31,3 +31,15 @@ variable "email" {
   description = "Email for certbot"
   sensitive   = false
 }
+
+variable "pveip" {
+  type        = string
+  description = "ip of pve"
+  sensitive   = false
+}
+
+variable "proxmox_root_password" {
+  type        = string
+  description = "pve root password"
+  sensitive   = true
+}

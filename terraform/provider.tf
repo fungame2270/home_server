@@ -14,13 +14,8 @@ terraform {
 }
 
 provider "proxmox" {
-  endpoint = var.pve_endpoint
+  endpoint = "https://${var.pveip}:8006/"
+  username = "root@pam"
+  password = var.proxmox_root_password
   insecure = true
-
-  api_token = "${var.pve_token_id}=${var.pve_token_secret}"
-
-  ssh {
-    agent    = true
-    username = "root"
-  }
 }

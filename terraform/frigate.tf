@@ -21,7 +21,7 @@ resource "proxmox_virtual_environment_container" "frigate" {
 
   disk {
     datastore_id = "local-lvm"
-    size         = 20
+    size         = 25
   }
 
   operating_system {
@@ -50,6 +50,37 @@ resource "proxmox_virtual_environment_container" "frigate" {
   network_interface {
     name   = "eth0"
     bridge = "vmbr0"
+  }
+
+  # NVIDIA GPU passthrough (matches vm-205)
+  device_passthrough {
+    path = "/dev/nvidia0"
+    mode = "0666"
+  }
+
+  device_passthrough {
+    path = "/dev/nvidiactl"
+    mode = "0666"
+  }
+
+  device_passthrough {
+    path = "/dev/nvidia-modeset"
+    mode = "0666"
+  }
+
+  device_passthrough {
+    path = "/dev/nvidia-uvm"
+    mode = "0666"
+  }
+
+  device_passthrough {
+    path = "/dev/nvidia-uvm-tools"
+    mode = "0666"
+  }
+
+  device_passthrough {
+    path = "/dev/dri/renderD128"
+    mode = "0666"
   }
 }
 
