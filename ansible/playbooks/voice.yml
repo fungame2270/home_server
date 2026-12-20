@@ -1,0 +1,176 @@
+---
+- name: Configure Voice LXC (Wyoming Whisper + Piper)
+  hosts: voice
+  become: true
+
+  vars:
+    nvidia_driver_version: "580.196.11" # <-- match `nvidia-smi` on pve host
+    wyoming_base_dir: "/opt/wyoming"
+    wyoming_data_dir: "/var/lib/wyoming"
+
+    whisper_model: "large-v3-turbo"
+    whisper_language: "pt"
+    whisper_device: "cuda"
+    whisper_compute_type: "int8"
+    whisper_port: 10300
+
+    piper_voice: "pt_PT-tugão-medium"
+    piper_port: 10200
+
+  tasks:
+    - name: Update apt cache and install prerequisites
+      ansible.builtin.apt:
+        name:
+          - git
+          - curl
+          - python3
+          - python3-venv
+          - python3-pip
+          - build-essential
+          - ca-certificates
+        update_cache: true
+        state: present
+
+    - name: Check if nvidia-smi is already installed
+      ansible.builtin.command: which nvidia-smi
+      register: nvidia_smi_check
+      failed_when: false
+      changed_when: false
+
+    - name: Download NVIDIA userspace driver installer
+      ansible.builtin.get_url:
+        url: "https://us.download.nvidia.com/XFree86/Linux-x86_64/{{ nvidia_driver_version }}/NVIDIA-Linux-x86_64-{{ nvidia_driver_version }}.run"
+        dest: "/tmp/NVIDIA-Linux-x86_64-{{ nvidia_driver_version }}.run"
+        mode: "0755"
+      when: nvidia_smi_check.rc != 0
+
+    - name: Install NVIDIA userspace driver (no kernel module)
+      ansible.builtin.command: >
+        /tmp/NVIDIA-Linux-x86_64-{{ nvidia_driver_version }}.run
+        --no-kernel-module
+        --silent
+      when: nvidia_smi_check.rc != 0
+
+    - name: Create Wyoming base and data directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ wyoming_base_dir }}"
+        - "{{ wyoming_data_dir }}/whisper"
+        - "{{ wyoming_data_dir }}/piper"
+
+    # ---------------- Whisper (STT) ----------------
+    - name: Clone wyoming-faster-whisper
+      ansible.builtin.git:
+        repo: "https://github.com/OHF-Voice/wyoming-faster-whisper.git"
+        dest: "{{ wyoming_base_dir }}/wyoming-faster-whisper"
+        version: HEAD
+        update: false
+
+    - name: Run wyoming-faster-whisper setup script
+      ansible.builtin.command:
+        cmd: ./script/setup
+        chdir: "{{ wyoming_base_dir }}/wyoming-faster-whisper"
+        creates: "{{ wyoming_base_dir }}/wyoming-faster-whisper/.venv/bin/python"
+
+    - name: Install CUDA runtime libs (cuBLAS + cuDNN) in Whisper venv
+      ansible.builtin.command: >
+        {{ wyoming_base_dir }}/wyoming-faster-whisper/.venv/bin/pip3
+        install --no-cache-dir {{ item }}
+      loop:
+        - nvidia-cublas-cu12
+        - nvidia-cudnn-cu12
+      register: cuda_pip_install
+      changed_when: "'Successfully installed' in cuda_pip_install.stdout"
+      notify: Reload and restart wyoming-whisper
+
+    - name: Install systemd service for wyoming-whisper
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/wyoming-whisper.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Wyoming Faster Whisper
+          After=network.target
+
+          [Service]
+          Type=simple
+          WorkingDirectory={{ wyoming_base_dir }}/wyoming-faster-whisper
+          Environment="LD_LIBRARY_PATH={{ wyoming_base_dir }}/wyoming-faster-whisper/.venv/lib/python3.13/site-packages/nvidia/cublas/lib:{{ wyoming_base_dir }}/wyoming-faster-whisper/.venv/lib/python3.13/site-packages/nvidia/cudnn/lib"
+          ExecStart={{ wyoming_base_dir }}/wyoming-faster-whisper/script/run \
+            --model {{ whisper_model }} \
+            --language {{ whisper_language }} \
+            --device {{ whisper_device }} \
+            --compute-type {{ whisper_compute_type }} \
+            --uri tcp://0.0.0.0:{{ whisper_port }} \
+            --data-dir {{ wyoming_data_dir }}/whisper \
+            --download-dir {{ wyoming_data_dir }}/whisper
+          Restart=always
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Reload and restart wyoming-whisper
+
+    # ---------------- Piper (TTS) ----------------
+    - name: Clone wyoming-piper
+      ansible.builtin.git:
+        repo: "https://github.com/OHF-Voice/wyoming-piper.git"
+        dest: "{{ wyoming_base_dir }}/wyoming-piper"
+        version: HEAD
+        update: false
+
+    - name: Run wyoming-piper setup script
+      ansible.builtin.command:
+        cmd: ./script/setup
+        chdir: "{{ wyoming_base_dir }}/wyoming-piper"
+        creates: "{{ wyoming_base_dir }}/wyoming-piper/.venv/bin/python"
+
+    - name: Install systemd service for wyoming-piper
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/wyoming-piper.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Wyoming Piper
+          After=network.target
+
+          [Service]
+          Type=simple
+          WorkingDirectory={{ wyoming_base_dir }}/wyoming-piper
+          ExecStart={{ wyoming_base_dir }}/wyoming-piper/script/run \
+            --voice {{ piper_voice }} \
+            --uri tcp://0.0.0.0:{{ piper_port }} \
+            --data-dir {{ wyoming_data_dir }}/piper \
+            --download-dir {{ wyoming_data_dir }}/piper
+          Restart=always
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Reload and restart wyoming-piper
+
+    - name: Enable and start Wyoming services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - wyoming-whisper
+        - wyoming-piper
+
+  handlers:
+    - name: Reload and restart wyoming-whisper
+      ansible.builtin.systemd:
+        name: wyoming-whisper
+        daemon_reload: true
+        state: restarted
+
+    - name: Reload and restart wyoming-piper
+      ansible.builtin.systemd:
+        name: wyoming-piper
+        daemon_reload: true
+        state: restarted
